@@ -1,12 +1,17 @@
 const grid = document.querySelector('#bookGrid');
+const loader = document.querySelector('#catalogLoader');
 const search = document.querySelector('#searchInput');
 const resultCount = document.querySelector('#resultCount');
 const empty = document.querySelector('#emptyState');
 const dialog = document.querySelector('#bookDialog');
 const dialogContent = document.querySelector('#dialogContent');
 
-// Initialize from preloaded database if available
-let books = (typeof window !== 'undefined' && Array.isArray(window.BOOKS_DATA)) ? window.BOOKS_DATA : [];
+const CACHE_KEY = 'rmn_library_books_v1';
+const DEFAULT_EMPTY_MESSAGE = 'لم نجد كتاباً بهذه المواصفات. جرّب كلمة بحث أو تصنيفاً آخر.';
+const SCRIPT_URL = (window.LIBRARY_CONFIG && window.LIBRARY_CONFIG.scriptUrl || '').trim();
+
+let books = [];
+let isLoading = false;
 
 const escapeHtml = value => String(value ?? '').replace(/[&<>'"]/g, character => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#039;', '"': '&quot;'
@@ -22,40 +27,6 @@ function normalizeArabic(text) {
     .replace(/ى/g, 'ي')                    // normalize alif maqsura
     .replace(/ـ/g, '')                     // remove tatweel
     .trim();
-}
-
-function parseCsv(text) {
-  text = text.replace(/^\uFEFF/, '');
-  const rows = [];
-  let row = [], value = '', inQuotes = false;
-  for (let index = 0; index < text.length; index += 1) {
-    const character = text[index];
-    if (character === '"') {
-      if (inQuotes && text[index + 1] === '"') { value += '"'; index += 1; }
-      else inQuotes = !inQuotes;
-    } else if (character === ',' && !inQuotes) { row.push(value); value = ''; }
-    else if ((character === '\n' || character === '\r') && !inQuotes) {
-      if (character === '\r' && text[index + 1] === '\n') index += 1;
-      row.push(value);
-      if (row.some(cell => cell.trim())) rows.push(row);
-      row = []; value = '';
-    } else value += character;
-  }
-  if (value || row.length) { row.push(value); rows.push(row); }
-  if (rows.length === 0) return [];
-  const [rawHeaders, ...records] = rows;
-  const headers = rawHeaders.map(h => h.replace(/^\uFEFF/, '').trim());
-  return records.map((record, index) => {
-    const rowObj = Object.fromEntries(headers.map((header, column) => [header, (record[column] || '').trim()]));
-    return {
-      id: index + 1,
-      title: rowObj['إسم الكتاب'] || '',
-      author: rowObj['المؤلف'] || '',
-      year: rowObj['السنة'] || '',
-      publisher: rowObj['دار النشر'] || '',
-      description: rowObj['ملخص'] || ''
-    };
-  });
 }
 
 const cover = (book, large = false) => `<div class="book-cover cover-${book.id % 6} ${large ? 'large-cover' : ''}">
@@ -82,7 +53,17 @@ function render() {
     <h3 class="book-title" title="${escapeHtml(book.title)}">${escapeHtml(book.title)}</h3>
     <p class="book-author" title="${escapeHtml(book.author)}">${escapeHtml(book.author)}</p>
   </button>`).join('');
+
+  if (isLoading && books.length === 0) {
+    resultCount.textContent = 'جاري تحميل الكتب…';
+    loader.hidden = false;
+    empty.hidden = true;
+    return;
+  }
+
+  loader.hidden = true;
   resultCount.textContent = `${visible.length} ${visible.length === 1 ? 'كتاب' : 'كتاباً'}`;
+  empty.textContent = DEFAULT_EMPTY_MESSAGE;
   empty.hidden = visible.length > 0;
 }
 
@@ -105,21 +86,79 @@ function showBook(id) {
   dialog.showModal();
 }
 
-async function loadCatalog() {
+function readCachedBooks() {
   try {
-    const response = await fetch('library_master_database.csv', { cache: 'no-store' });
-    if (!response.ok) throw new Error('Could not load catalog');
-    const parsed = parseCsv(await response.text());
-    if (parsed.length > 0) {
-      books = parsed;
-      render();
+    const raw = localStorage.getItem(CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeCachedBooks(items) {
+  try {
+    localStorage.setItem(CACHE_KEY, JSON.stringify(items));
+  } catch {
+    // Ignore storage quota / private mode errors
+  }
+}
+
+function normalizeBookList(items) {
+  if (!Array.isArray(items)) return [];
+  return items.map((item, index) => ({
+    id: Number(item.id) || index + 1,
+    title: String(item.title || '').trim(),
+    author: String(item.author || '').trim(),
+    year: String(item.year || '').trim(),
+    publisher: String(item.publisher || '').trim(),
+    description: String(item.description || '').trim(),
+  })).filter(book => book.title || book.author || book.description);
+}
+
+function isConfiguredUrl(url) {
+  return Boolean(url) && !url.includes('YOUR_GOOGLE_APPS_SCRIPT_WEB_APP_URL');
+}
+
+async function loadCatalog() {
+  if (!isConfiguredUrl(SCRIPT_URL)) {
+    resultCount.textContent = 'يلزم إعداد رابط قاعدة البيانات';
+    empty.hidden = false;
+    empty.textContent = 'يرجى إضافة رابط Google Apps Script في ملف config.js لعرض الكتب.';
+    return;
+  }
+
+  isLoading = true;
+  render();
+
+  try {
+    const separator = SCRIPT_URL.includes('?') ? '&' : '?';
+    const requestUrl = `${SCRIPT_URL}${separator}t=${Date.now()}`;
+    const response = await fetch(requestUrl);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+
+    const data = await response.json();
+    if (data && data.ok === false) {
+      throw new Error(data.error || 'Apps Script returned an error');
     }
+
+    const rawBooks = Array.isArray(data) ? data : (data && Array.isArray(data.books) ? data.books : []);
+    const normalized = normalizeBookList(rawBooks);
+
+    books = normalized;
+    writeCachedBooks(normalized);
+    isLoading = false;
+    render();
   } catch (error) {
-    // If books are already loaded (e.g. from books-data.js when opened via file://), do nothing
-    if (!books || books.length === 0) {
+    console.error('Failed to load catalog from Google Sheets:', error);
+    isLoading = false;
+    if (books.length === 0) {
       resultCount.textContent = 'تعذّر تحميل الفهرس';
       empty.hidden = false;
-      empty.textContent = 'تعذّر تحميل بيانات الكتب. يرجى فتح الموقع من خلال خادم محلي.';
+      empty.textContent = 'تعذّر تحميل بيانات الكتب من Google Sheets. تأكد من نشر Apps Script بصلاحية Anyone.';
+    } else {
+      render();
     }
   }
 }
@@ -133,10 +172,11 @@ dialog.addEventListener('click', event => {
   if (event.target === dialog || event.target.closest('.dialog-close')) dialog.close();
 });
 
-// Immediately render preloaded books if available
-if (books.length > 0) {
+// Show cached books immediately if available, then refresh from Google Sheets
+const cached = readCachedBooks();
+if (cached.length > 0) {
+  books = cached;
   render();
 }
 
-// Also attempt dynamic fetch if served via HTTP/HTTPS
 loadCatalog();

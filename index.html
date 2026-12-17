@@ -31,6 +31,13 @@
           </label>
         </div>
 
+        <div id="catalogLoader" class="catalog-loader" hidden aria-live="polite">
+          <div class="loader-ring">
+            <img src="jlogo.png" alt="شعار راديو مريم الناصرة" />
+          </div>
+          <p class="loader-text">جاري تحميل المكتبة…</p>
+        </div>
+
         <div id="bookGrid" class="book-grid" aria-live="polite"></div>
         <p id="emptyState" class="empty-state" hidden>لم نجد كتاباً بهذه المواصفات. جرّب كلمة بحث أو تصنيفاً آخر.</p>
       </section>
@@ -43,7 +50,7 @@
       <button class="dialog-close" aria-label="إغلاق">×</button>
       <div id="dialogContent"></div>
     </dialog>
-    <script src="books-data.js"></script>
+    <script src="config.js"></script>
     <script src="app.js"></script>
   </body>
 </html>
